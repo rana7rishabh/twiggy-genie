@@ -60,6 +60,8 @@ Thumbs.db
 .kilo/
 
 # Temporary debug files created during development
+tmp_ex*.txt
+tmp_sr*.txt
 tmp_*.txt
 *_out.txt
 gemini_turn.txt
