@@ -59,6 +59,12 @@ Thumbs.db
 # Kilo Code
 .kilo/
 
-# Git
-*.orig
-*.rej
+# Temporary debug files created during development
+tmp_*.txt
+*_out.txt
+gemini_turn.txt
+cart_total_line.txt
+add_to_cart_handler.txt
+preview_order_handler.txt
+place_order.txt
+place_order_rest.txt
