@@ -477,3 +477,300 @@ def test_no_order_without_explicit_confirmation(client):
         user = _get_db_user(db, tok)
         assert _order_count(db, user) == 0, "No order should exist without valid confirmation"
 
+
+# ------------------------------------------------------------------
+# Category discovery intent tests
+# ------------------------------------------------------------------
+def _get_search_event(body):
+    for ev in body.get("tool_events", []):
+        if ev.get("tool") == "search_restaurants":
+            return ev
+    return None
+
+
+def test_dessert_under_price_search(client):
+    """'Dessert under 200' routes to search with query+price filter, never places order."""
+    _, tok = register_and_login(client, "dessert_price@example.com", diet="nonveg", city="Bengaluru")
+    body = _chat(client, tok, "Dessert under 200.")
+
+    tool_names = [e["tool"] for e in body.get("tool_events", [])]
+    assert "search_restaurants" in tool_names, f"Expected search_restaurants, got {tool_names}"
+    assert "preview_order" not in tool_names
+    assert "place_order" not in tool_names
+    assert "add_to_cart" not in tool_names
+
+    ev = _get_search_event(body)
+    assert ev is not None, "search_restaurants event should exist"
+    args = ev.get("args", {})
+    assert args.get("query") == "dessert", f"Expected query='dessert', got {args.get('query')}"
+    assert args.get("max_dish_price") == 200, f"Expected max_dish_price=200, got {args.get('max_dish_price')}"
+
+
+def test_sweet_under_price_search(client):
+    """'Sweet under 200' routes to search with query+price filter."""
+    _, tok = register_and_login(client, "sweet_price@example.com", diet="nonveg", city="Bengaluru")
+    body = _chat(client, tok, "Sweet under 200.")
+
+    tool_names = [e["tool"] for e in body.get("tool_events", [])]
+    assert "search_restaurants" in tool_names, f"Expected search_restaurants, got {tool_names}"
+    assert "preview_order" not in tool_names
+    assert "place_order" not in tool_names
+
+    ev = _get_search_event(body)
+    assert ev is not None
+    args = ev.get("args", {})
+    assert args.get("query") == "sweet", f"Expected query='sweet', got {args.get('query')}"
+    assert args.get("max_dish_price") == 200
+
+
+def test_dessert_under_price_and_jain(client):
+    """'Dessert under 200 and Jain' routes to search with query+price+diet filters."""
+    _, tok = register_and_login(client, "dessert_jain@example.com", diet="nonveg", city="Bengaluru")
+    body = _chat(client, tok, "Dessert under 200 and Jain.")
+
+    tool_names = [e["tool"] for e in body.get("tool_events", [])]
+    assert "search_restaurants" in tool_names, f"Expected search_restaurants, got {tool_names}"
+    assert "preview_order" not in tool_names
+    assert "place_order" not in tool_names
+
+    ev = _get_search_event(body)
+    assert ev is not None
+    args = ev.get("args", {})
+    assert args.get("query") == "dessert"
+    assert args.get("max_dish_price") == 200
+    assert args.get("diet") == "jain"
+
+
+def test_show_me_sweets_below_rupees(client):
+    """'Show me sweets below ₹200' routes to search."""
+    _, tok = register_and_login(client, "sweets_below@example.com", diet="nonveg", city="Bengaluru")
+    body = _chat(client, tok, "Show me sweets below ₹200.")
+
+    tool_names = [e["tool"] for e in body.get("tool_events", [])]
+    assert "search_restaurants" in tool_names, f"Expected search_restaurants, got {tool_names}"
+
+    ev = _get_search_event(body)
+    assert ev is not None
+    args = ev.get("args", {})
+    assert args.get("query") in ("sweet", "sweets"), f"Expected query 'sweet' or 'sweets', got {args.get('query')}"
+    assert args.get("max_dish_price") == 200
+
+
+def test_find_desserts_within_rupees(client):
+    """'Find desserts within 200 rupees' routes to search."""
+    _, tok = register_and_login(client, "find_desserts@example.com", diet="nonveg", city="Bengaluru")
+    body = _chat(client, tok, "Find desserts within 200 rupees.")
+
+    tool_names = [e["tool"] for e in body.get("tool_events", [])]
+    assert "search_restaurants" in tool_names, f"Expected search_restaurants, got {tool_names}"
+
+    ev = _get_search_event(body)
+    assert ev is not None
+    args = ev.get("args", {})
+    assert args.get("query") in ("dessert", "desserts"), f"Expected query 'dessert' or 'desserts', got {args.get('query')}"
+    assert args.get("max_dish_price") == 200
+
+
+def test_jain_sweets_under_price(client):
+    """'Jain sweets under 200' routes to search with query+price+diet filters."""
+    _, tok = register_and_login(client, "jain_sweets@example.com", diet="nonveg", city="Bengaluru")
+    body = _chat(client, tok, "Jain sweets under 200.")
+
+    tool_names = [e["tool"] for e in body.get("tool_events", [])]
+    assert "search_restaurants" in tool_names, f"Expected search_restaurants, got {tool_names}"
+
+    ev = _get_search_event(body)
+    assert ev is not None
+    args = ev.get("args", {})
+    assert args.get("query") in ("sweet", "sweets"), f"Expected query 'sweet' or 'sweets', got {args.get('query')}"
+    assert args.get("max_dish_price") == 200
+    assert args.get("diet") == "jain"
+
+
+def test_add_specific_dish_still_routes_to_cart(client):
+    """'Add Gulab Jamun to my cart' does not route to discovery search (may need restaurant resolution)."""
+    _, tok = register_and_login(client, "add_gulab@example.com", diet="veg", city="Bengaluru")
+    body = _chat(client, tok, "Add Gulab Jamun to my cart.")
+
+    tool_names = [e["tool"] for e in body.get("tool_events", [])]
+    assert "search_restaurants" not in tool_names, f"Should not route to search for add-to-cart, got {tool_names}"
+    assert "preview_order" not in tool_names
+    assert "place_order" not in tool_names
+
+
+def test_add_dessert_to_cart_not_search(client):
+    """'Add dessert to my cart' routes to add-to-cart, not discovery search."""
+    _, tok = register_and_login(client, "add_dessert_cart@example.com", diet="veg", city="Bengaluru")
+    body = _chat(client, tok, "Add dessert to my cart.")
+
+    tool_names = [e["tool"] for e in body.get("tool_events", [])]
+    assert "search_restaurants" not in tool_names, f"Should not route to search for add-to-cart, got {tool_names}"
+
+
+# ------------------------------------------------------------------
+# Whole-word category matching regression tests
+# ------------------------------------------------------------------
+def test_price_under_not_rice_category(client):
+    """'Price under 200' must NOT trigger rice-category search ('rice' is substring of 'price')."""
+    _, tok = register_and_login(client, "price_under@example.com", diet="nonveg", city="Bengaluru")
+    body = _chat(client, tok, "Price under 200.")
+
+    tool_names = [e["tool"] for e in body.get("tool_events", [])]
+    assert "search_restaurants" in tool_names, f"Expected search_restaurants, got {tool_names}"
+
+    ev = _get_search_event(body)
+    assert ev is not None, "search_restaurants event should exist"
+    args = ev.get("args", {})
+    # "rice" must NOT appear as query since "rice" is not a whole word in "price under 200"
+    assert args.get("query") != "rice", f"Expected no rice query for 'price under 200', got query={args.get('query')}"
+
+
+def test_rice_under_price_triggers_rice_category(client):
+    """'Rice under 200' must trigger rice-category search."""
+    _, tok = register_and_login(client, "rice_price@example.com", diet="nonveg", city="Bengaluru")
+    body = _chat(client, tok, "Rice under 200.")
+
+    tool_names = [e["tool"] for e in body.get("tool_events", [])]
+    assert "search_restaurants" in tool_names, f"Expected search_restaurants, got {tool_names}"
+
+    ev = _get_search_event(body)
+    assert ev is not None, "search_restaurants event should exist"
+    args = ev.get("args", {})
+    assert args.get("query") == "rice", f"Expected query='rice', got {args.get('query')}"
+    assert args.get("max_dish_price") == 200
+
+
+def test_desserts_under_price_still_dessert_category(client):
+    """'Desserts under 200' must still trigger dessert-category search."""
+    _, tok = register_and_login(client, "desserts_price@example.com", diet="nonveg", city="Bengaluru")
+    body = _chat(client, tok, "Desserts under 200.")
+
+    tool_names = [e["tool"] for e in body.get("tool_events", [])]
+    assert "search_restaurants" in tool_names, f"Expected search_restaurants, got {tool_names}"
+
+    ev = _get_search_event(body)
+    assert ev is not None, "search_restaurants event should exist"
+    args = ev.get("args", {})
+    assert args.get("query") in ("dessert", "desserts"), f"Expected query 'dessert' or 'desserts', got {args.get('query')}"
+    assert args.get("max_dish_price") == 200
+
+
+def test_add_gulab_jamun_still_routes_to_cart(client):
+    """'Add Gulab Jamun to my cart' must not route to discovery search."""
+    _, tok = register_and_login(client, "add_gulab2@example.com", diet="veg", city="Bengaluru")
+    body = _chat(client, tok, "Add Gulab Jamun to my cart.")
+
+    tool_names = [e["tool"] for e in body.get("tool_events", [])]
+    assert "search_restaurants" not in tool_names, f"Should not route to search for add-to-cart, got {tool_names}"
+    assert "preview_order" not in tool_names
+    assert "place_order" not in tool_names
+
+
+# ------------------------------------------------------------------
+# Issue 1: Cart clarification regression tests
+# ------------------------------------------------------------------
+def test_cart_conflict_clear_then_add(client):
+    """Cart conflict: add from same restaurant when cart not empty → CLEAR clears cart and adds new item."""
+    _, tok = register_and_login(client, "cart_clear@example.com", diet="veg", city="Bengaluru")
+    conv_id = None
+
+    # Turn 1: Add item → cart now has items
+    first = _chat(client, tok, "Add one Gulab Jamun from Biryani Express 31 to my cart.")
+    conv_id = first.get("conversation_id")
+    assert conv_id is not None
+    assert "add_to_cart" in [e["tool"] for e in first.get("tool_events", [])]
+
+    # Turn 2: Try to add again → cart-conflict question
+    second = _chat(client, tok, "Add one Gulab Jamun from Biryani Express 31 to my cart.", conversation_id=conv_id)
+    tool_names = [e["tool"] for e in second.get("tool_events", [])]
+    assert "add_to_cart" not in tool_names, f"Should not auto-add during cart conflict, got {tool_names}"
+    assert any(e.get("tool") == "_pending_cart_conflict" for e in second.get("tool_events", [])), \
+        "Pending cart-conflict state should be stored"
+
+    # Turn 3: CLEAR → cart cleared, new item added
+    third = _chat(client, tok, "CLEAR", conversation_id=conv_id)
+    tool_names = [e["tool"] for e in third.get("tool_events", [])]
+    assert "clear_cart" in tool_names, f"Expected clear_cart, got {tool_names}"
+    assert "add_to_cart" in tool_names, f"Expected add_to_cart after clear, got {tool_names}"
+    assert "preview_order" not in tool_names
+
+
+def test_cart_conflict_keep_view_cart(client):
+    """Cart conflict: KEEP keeps current cart and shows it."""
+    _, tok = register_and_login(client, "cart_keep@example.com", diet="veg", city="Bengaluru")
+    conv_id = None
+
+    _chat(client, tok, "Add one Gulab Jamun from Biryani Express 31 to my cart.")
+    first = _chat(client, tok, "Add one Gulab Jamun from Biryani Express 31 to my cart.")
+    conv_id = first.get("conversation_id")
+
+    second = _chat(client, tok, "KEEP", conversation_id=conv_id)
+    tool_names = [e["tool"] for e in second.get("tool_events", [])]
+    assert "view_cart" in tool_names, f"Expected view_cart for KEEP, got {tool_names}"
+    assert "clear_cart" not in tool_names
+    assert "add_to_cart" not in tool_names
+
+
+def test_cart_conflict_ambiguous_yes_reasks(client):
+    """Cart conflict: ambiguous 'yes' re-asks with explicit CLEAR/KEEP choices."""
+    _, tok = register_and_login(client, "cart_ambig@example.com", diet="veg", city="Bengaluru")
+    conv_id = None
+
+    _chat(client, tok, "Add one Gulab Jamun from Biryani Express 31 to my cart.")
+    first = _chat(client, tok, "Add one Gulab Jamun from Biryani Express 31 to my cart.")
+    conv_id = first.get("conversation_id")
+
+    second = _chat(client, tok, "yes", conversation_id=conv_id)
+    reply = second["reply"].lower()
+    assert "clear" in reply and "keep" in reply, f"Should re-ask with CLEAR/KEEP, got: {reply[:200]}"
+    assert "clear_cart" not in [e["tool"] for e in second.get("tool_events", [])]
+    assert "add_to_cart" not in [e["tool"] for e in second.get("tool_events", [])]
+
+
+# ------------------------------------------------------------------
+# Issue 2: Dish selection after menu regression tests
+# ------------------------------------------------------------------
+def test_dish_selection_by_id(client):
+    """Dish selection by ID (D0751) after menu is displayed."""
+    _, tok = register_and_login(client, "dish_id_sel@example.com", diet="veg", city="Bengaluru")
+    conv_id = None
+
+    # Turn 1: Request non-existent dish → menu shown with pending_select_dish state
+    first = _chat(client, tok, "Add NonExistentDish123 from Biryani Express 31 to my cart.")
+    conv_id = first.get("conversation_id")
+    assert conv_id is not None
+    assert any(e.get("tool") == "_pending_select_dish" for e in first.get("tool_events", [])), \
+        "Pending select_dish state should be stored"
+
+    # Turn 2: Select dish by ID
+    second = _chat(client, tok, "D0751", conversation_id=conv_id)
+    tool_names = [e["tool"] for e in second.get("tool_events", [])]
+    assert "add_to_cart" in tool_names, f"Expected add_to_cart for dish ID selection, got {tool_names}"
+    add_event = next((e for e in second.get("tool_events", []) if e.get("tool") == "add_to_cart"), None)
+    assert add_event is not None
+    assert add_event.get("args", {}).get("dish_id") == "D0751", \
+        f"Expected dish_id=D0751, got {add_event.get('args', {}).get('dish_id')}"
+
+
+def test_dish_selection_by_name(client):
+    """Dish selection by name after menu is displayed."""
+    _, tok = register_and_login(client, "dish_name_sel@example.com", diet="veg", city="Bengaluru")
+    conv_id = None
+
+    first = _chat(client, tok, "Add NonExistentDish123 from Biryani Express 31 to my cart.")
+    conv_id = first.get("conversation_id")
+
+    second = _chat(client, tok, "Gulab Jamun", conversation_id=conv_id)
+    tool_names = [e["tool"] for e in second.get("tool_events", [])]
+    assert "add_to_cart" in tool_names, f"Expected add_to_cart for dish name selection, got {tool_names}"
+
+
+def test_dish_id_without_pending_context(client):
+    """Dish ID without pending menu context must NOT trigger add_to_cart."""
+    _, tok = register_and_login(client, "dish_no_ctx@example.com", diet="veg", city="Bengaluru")
+    body = _chat(client, tok, "D0751")
+
+    tool_names = [e["tool"] for e in body.get("tool_events", [])]
+    assert "add_to_cart" not in tool_names, f"Dish ID without pending context should not add to cart, got {tool_names}"
+    assert "search_restaurants" not in tool_names
+
