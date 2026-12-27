@@ -343,6 +343,20 @@ def _get_prev_search_results(history: list[ConversationMessage]) -> list[dict]:
     return []
 
 
+_DISH_CATEGORY_WORDS = {
+    "dessert", "desserts", "sweet", "sweets", "biryani", "biryanis",
+    "dosa", "dosas", "paneer", "chicken", "curry", "curries",
+    "noodles", "pizza", "burger", "sandwich", "salad", "soup",
+    "thali", "roll", "wrap", "idli", "idlis", "vada", "samosa",
+    "kebab", "tikka", "masala", "rice",
+}
+
+
+def _contains_word(text: str, word: str) -> bool:
+    """Check if word appears as a whole word in text (not as a substring)."""
+    return bool(re.search(rf"\b{re.escape(word)}\b", text))
+
+
 def _is_restaurant_search_intent(low: str) -> bool:
     """Detect if the user is searching for restaurants (discovery, not ordering)."""
     search_indicators = ["find", "search", "show", "list", "browse", "looking for"]
@@ -352,11 +366,16 @@ def _is_restaurant_search_intent(low: str) -> bool:
 
     has_search = any(w in low for w in search_indicators)
     has_restaurant = any(w in low for w in restaurant_words)
+    has_category = any(_contains_word(low, w) for w in _DISH_CATEGORY_WORDS)
     has_order = any(w in low for w in order_words)
     has_menu = any(w in low for w in menu_words)
+    # Add-to-cart takes precedence over discovery search
+    has_add_cart = "add" in low and "cart" in low
+    # Category + price/diet filter counts as discovery even without explicit search verb
+    has_price_or_diet = _extract_max_price(low) is not None or "jain" in low or "veg" in low or "nonveg" in low or "eggetarian" in low
 
     # Menu mentions take precedence: "menu of the first restaurant" is a browse, not a search
-    return has_restaurant and has_search and not has_order and not has_menu
+    return ((has_restaurant and has_search) or (has_category and has_price_or_diet)) and not has_order and not has_menu and not has_add_cart
 
 
 def _is_menu_browse_intent(low: str) -> bool:
@@ -577,6 +596,91 @@ def _run_rule_fallback_turn(
         tool_events.append({"tool": name, "args": args, "ok": res.get("ok", False), "result": res})
         return res
 
+    # -------------------------------------------------------------------------
+    # Pending-state resolution — context carried from the previous assistant turn
+    # -------------------------------------------------------------------------
+    _pending_state = None
+    if history:
+        last_msg = history[-1]
+        if last_msg.role == "assistant" and last_msg.tool_events:
+            for ev in last_msg.tool_events:
+                if ev.get("tool") == "_pending_cart_conflict":
+                    _pending_state = {"type": "cart_conflict", **ev}
+                    break
+                if ev.get("tool") == "_pending_select_dish":
+                    _pending_state = {"type": "select_dish", **ev}
+                    break
+
+    # Handle pending cart-conflict decision (CLEAR / KEEP / ambiguous)
+    if _pending_state and _pending_state["type"] == "cart_conflict":
+        new_rest_id = _pending_state.get("new_restaurant_id")
+        new_dish_id = _pending_state.get("new_dish_id")
+        new_qty = int(_pending_state.get("new_qty", 1) or 1)
+        if any(w in low for w in ["clear", "clear cart", "start new", "new order"]):
+            cleared = call_tool("clear_cart", {})
+            if not cleared.get("ok"):
+                return f"Couldn't clear your cart: {cleared.get('message')}", tool_events, False, None
+            add_res = call_tool("add_to_cart", {"dish_id": new_dish_id, "quantity": new_qty})
+            if not add_res.get("ok"):
+                return f"Couldn't add item to your cart: {add_res.get('message')}", tool_events, False, None
+            cart_data = add_res.get("data", {})
+            return (
+                f"Cart cleared. Added {new_qty}x item from restaurant {new_rest_id}. "
+                f"Cart total: ₹{cart_data.get('total_inr', 0)}.",
+                tool_events, False, None,
+            )
+        if any(w in low for w in ["keep", "view", "view cart", "current cart"]):
+            cart_res = call_tool("view_cart", {})
+            cart_data = cart_res.get("data", {})
+            items = cart_data.get("items", [])
+            lines = [f"- {i['quantity']}x {i['dish_name']} (₹{i['line_total_inr']})" for i in items]
+            return (
+                "Keeping your current cart.\n" + "\n".join(lines) +
+                f"\nTotal: ₹{cart_data.get('total_inr', 0)}.",
+                tool_events, False, None,
+            )
+        # Ambiguous response — re-ask with explicit choices
+        return (
+            "Please reply with 'CLEAR' to clear your cart and start a new order, "
+            "or 'KEEP' to keep your current cart.",
+            tool_events, True, None,
+        )
+
+    # Handle pending dish selection from a displayed menu
+    if _pending_state and _pending_state["type"] == "select_dish":
+        rest_id = _pending_state.get("restaurant_id")
+        stored_dishes = _pending_state.get("dishes", [])
+        # Try dish ID first (D\d+)
+        rid_match = re.search(r"\b(D\d+)\b", msg, re.IGNORECASE)
+        chosen = None
+        if rid_match:
+            dish_id = rid_match.group(1).upper()
+            chosen = next((d for d in stored_dishes if d["id"].upper() == dish_id), None)
+        # Fall back to dish name match
+        if not chosen:
+            name_lower = low.strip()
+            # Strip common prefixes
+            name_lower = re.sub(r"^(add|i want|get me)\s+", "", name_lower)
+            chosen = next(
+                (d for d in stored_dishes if d["name"].lower() == name_lower),
+                None,
+            )
+        if not chosen:
+            return (
+                f"I couldn't match that selection to a dish at {rest_id}. "
+                "Please reply with the dish ID (e.g., D0751) or exact dish name.",
+                tool_events, True, None,
+            )
+        add_res = call_tool("add_to_cart", {"dish_id": chosen["id"], "quantity": 1})
+        if not add_res.get("ok"):
+            return f"Couldn't add {chosen['name']} to your cart: {add_res.get('message')}", tool_events, False, None
+        cart_data = add_res.get("data", {})
+        return (
+            f"Added 1x {chosen['name']} ({chosen['id']}) to your cart from {rest_id}. "
+            f"Cart total: ₹{cart_data.get('total_inr', 0)}.",
+            tool_events, False, None,
+        )
+
     # 1. Ambiguous / underspecified requests
     if low in {"something nice", "surprise me", "hungry", "food", "help", "hi", "hello"}:
         return (
@@ -709,6 +813,14 @@ def _run_rule_fallback_turn(
             search_args["cuisine"] = cuisine_hint
         if "jain" in low:
             search_args["diet"] = "jain"
+        # Extract dish category as search query term (longest match wins)
+        category_query = None
+        for cat_word in sorted(_DISH_CATEGORY_WORDS, key=len, reverse=True):
+            if _contains_word(low, cat_word):
+                category_query = cat_word
+                break
+        if category_query:
+            search_args["query"] = category_query
         res = call_tool("search_restaurants", search_args)
         return _format_search_reply(res, user, tool_events)
 
@@ -761,27 +873,42 @@ def _run_rule_fallback_turn(
             chosen_dish = _find_dish_in_menu(dishes, dish_name)
         if not chosen_dish:
             lines = [f"- {d['id']}: {d['name']} (₹{d['price']})" for d in dishes[:5]]
+            tool_events.append({
+                "tool": "_pending_select_dish",
+                "action": "select_dish",
+                "restaurant_id": rest_id,
+                "dishes": [{"id": d["id"], "name": d["name"]} for d in dishes[:5]],
+            })
             return (
                 f"I couldn't find '{dish_name or 'that dish'}' on {rest_id}'s menu. "
                 "Here are some available dishes:\n" + "\n".join(lines) +
-                "\nWhich one would you like to add?",
+                "\nWhich one would you like to add? Reply with the dish ID (e.g., D0751) or dish name.",
                 tool_events,
                 True,
                 None,
             )
         # Prevent duplicate additions from a different restaurant
+        qty = _extract_quantity(msg) or 1
         if _cart_has_items(db, user):
             cart_res = call_tool("view_cart", {})
             cart_data = cart_res.get("data", {})
             rest_name = cart_data.get("restaurant_name", "a restaurant")
+            tool_events.append({
+                "tool": "_pending_cart_conflict",
+                "action": "cart_conflict_decision",
+                "new_restaurant_id": rest_id,
+                "new_dish_id": chosen_dish["id"],
+                "new_qty": qty,
+            })
             return (
                 f"Your cart already has items from {rest_name}. "
-                "Would you like to clear your cart and start a new order, or view your current cart?",
+                "Would you like to CLEAR your cart and start a new order, "
+                "or KEEP/VIEW your current cart? "
+                "Please reply with 'CLEAR' or 'KEEP'.",
                 tool_events,
                 True,
-                None,
+            None,
             )
-        qty = _extract_quantity(msg) or 1
         add_res = call_tool("add_to_cart", {"dish_id": chosen_dish["id"], "quantity": qty})
         if not add_res.get("ok"):
             return f"Couldn't add {chosen_dish['name']} to your cart: {add_res.get('message')}", tool_events, False, None

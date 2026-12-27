@@ -161,7 +161,11 @@ def search_restaurants(
                 if is_dish_diet_compatible(d, effective_diet or "nonveg")
                 and not find_allergen_violations(d, blocked_allergens)
                 and (max_dish_price is None or d.price <= max_dish_price)
-                and (not q_lower or q_lower in r.name.lower() or q_lower in r.cuisine.lower() or q_lower in r.id.lower() or q_lower in d.name.lower())
+                and (
+                    not q_lower
+                    or (max_dish_price is None and (q_lower in r.name.lower() or q_lower in r.cuisine.lower() or q_lower in r.id.lower() or q_lower in d.name.lower()))
+                    or (max_dish_price is not None and q_lower in d.name.lower())
+                )
             ]
             if not compatible:
                 continue

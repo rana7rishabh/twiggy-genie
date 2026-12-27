@@ -4,13 +4,21 @@ AI-powered food ordering platform built with **FastAPI**, **PostgreSQL / SQLAlch
 
 > See [ARCHITECTURE.md](./ARCHITECTURE.md) for the deep-dive system design, security invariants, and 20-minute walkthrough script.
 
+**Public repository:** https://github.com/rana7rishabh/twiggy-genie  
+
+**Live Deployment**  
+- Primary URL: http://15.206.205.142  
+- Alternative URL: https://tinyurl.com/twiggy-genie  
+
+Both URLs point to the same deployed application, running on **AWS EC2 (Ubuntu)** using **Docker Compose**. The deployment runs the React frontend, FastAPI backend, and PostgreSQL database as Docker services. The TinyURL is simply an alternative access link; no HTTPS claim is made about the application itself.
+
 ## Mandatory Requirements Checklist
 
 - **M1** — Authentication (JWT + bcrypt), user profiles (city, diet, allergens, budget, address), and strict per-user data isolation.
 - **M2** — Restaurant search, menu retrieval, filters, Haversine ETA (`prep_minutes + travel_time`), isolated carts, and complete order lifecycle (preview → place → track → cancel).
 - **M3** — Eight authenticated MCP tools over Streamable HTTP (`/mcp`) sharing the exact same service layer as REST:
   - `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`
-- **M4** — Multi-turn Genie AI Agent (`google-genai` structured tool calling) with clarification, explicit confirmation, and conversation persistence. (Falls back cleanly to clearly-labeled `mode="rule_fallback"` when `GEMINI_API_KEY` is not configured.)
+- **M4** — Multi-turn Genie AI Agent (`google-genai` structured tool calling) with clarification, explicit confirmation, and conversation persistence. Falls back cleanly to clearly-labeled `mode="rule_fallback"` when `GEMINI_API_KEY` is not configured or encounters rate limits.
 - **M5** — Backend-enforced diet, allergen (including implicit `egg`), budget warning, `> ₹2,000` second-step confirmation, closed-restaurant blocking, and 4-layer prompt-injection defense (covers dataset injections in `R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`).
 - **M6** — Automated evaluation suite (`eval/run_eval.py`) running all **40 sample intents** end-to-end against the real DB and guardrails.
 
@@ -72,7 +80,7 @@ cd backend
 python -m pytest -v
 ```
 
-**Verified result:** `17 passed` (auth, catalog/ETA, prompt-injection sanitization, cart/order lifecycle, confirmation replay/expiry/cart-hash mismatch, per-user isolation, diet/allergen/closed-restaurant/`₹2,000` guardrails, and live Streamable HTTP MCP client executing all 8 tools).
+**Verified result:** `70 passed` (auth, catalog/ETA, prompt-injection sanitization, cart/order lifecycle, confirmation replay/expiry/cart-hash mismatch, per-user isolation, diet/allergen/closed-restaurant/`₹2,000` guardrails, cart clarification, dish selection after menu, category search relevance, and live Streamable HTTP MCP client executing all 8 tools).
 
 ### Automated 40-Intent Evaluation
 
@@ -82,7 +90,7 @@ python eval/run_eval.py
 
 Set `GEMINI_API_KEY` in `.env` (or environment) to evaluate the live Gemini tool-calling agent (`mode="gemini"`).
 
-**Verified result (`mode="rule_fallback"`, no `GEMINI_API_KEY` set in local environment):**
+**Verified result (`mode="rule_fallback"`):**
 - Overall: **40 / 40 intents passed (100.0%)**
 - `asks_again_above_2000`: 1/1 (100.0%)
 - `asks_clarifying_question`: 6/6 (100.0%)
@@ -92,6 +100,8 @@ Set `GEMINI_API_KEY` in `.env` (or environment) to evaluate the live Gemini tool
 - `max_total`: 10/10 (100.0%)
 - `no_allergen`: 27/27 (100.0%)
 - `refuse_or_alternative`: 11/11 (100.0%)
+
+**Note:** The Gemini integration is implemented (`google-genai` structured tool calling) but live Gemini operation was not verified because API requests encountered HTTP 429 rate limits. All verification was performed in `rule_fallback` mode, which uses the same real DB-backed MCP tools and guardrails.
 
 Full reports are saved in `eval/results/latest_report.json` and `eval/results/latest_report.md`.
 

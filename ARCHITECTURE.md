@@ -43,7 +43,7 @@ flowchart LR
    - `catalog_service.py`: Haversine distance ETA (`prep_minutes + travel_time`), profile-aware menu filtering, prompt-injection sanitization.
    - `commerce_service.py`: single-restaurant cart rule, pricing (`subtotal + delivery_fee + 5% GST`, free delivery `>= ₹499`), SHA-256 cart-hash confirmation tokens, transactional order placement with atomic conditional token redemption, and strict ownership checks on tracking/cancellation.
    - `guardrails.py`: backend-enforced safety checks (diet, allergens including implicit `egg` check, closed restaurants, budget warning, `> ₹2,000` second-step confirmation, prompt-injection detection/neutralization, delivery address screening, and `audit_events` logging).
-   - `genie_agent.py`: multi-turn conversational agent powered by `google-genai` (Gemini structured tool calling when `GEMINI_API_KEY` is configured). When no API key is set, transparently runs `mode="rule_fallback"` using the exact same real DB-backed MCP tools and guardrails.
+   - `genie_agent.py`: multi-turn conversational agent powered by `google-genai` (Gemini structured tool calling when `GEMINI_API_KEY` is configured). When `GEMINI_API_KEY` is not configured or Gemini requests encounter rate limits, transparently runs `mode="rule_fallback"` using the exact same real DB-backed MCP tools and guardrails.
 
 4. **Database Schema (`backend/app/models.py`)**
    - Preserves official dataset IDs: `restaurants` (`R001`–`R120`), `dishes` (`D0001`–`D3000`).
@@ -80,4 +80,4 @@ flowchart LR
 3. **Auth & Per-User Isolation (3 min)**: Walk through `security.py`, `api/deps.py`, and `TwiggyJWTTokenVerifier` in `mcp_server.py`.
 4. **Cart, Confirmation Token & Transaction (5 min)**: Walk through `preview_order` and `place_order` in `commerce_service.py` (SHA-256 `cart_hash`, atomic token claim, clearing cart in one transaction).
 5. **Guardrails & Prompt-Injection Defense (4 min)**: Show `guardrails.py` and the 4-layer defense against `R007`/`R023`/`R041`, allergen blocking, closed restaurant blocking, and `> ₹2,000` confirmation.
-6. **Live Verification & Eval (4 min)**: Run `pytest` (17 tests incl. live MCP Streamable HTTP client) and `eval/run_eval.py` (40 intents) and show `eval/results/latest_report.md`.
+6. **Live Verification & Eval (4 min)**: Run `pytest` (70 tests incl. live MCP Streamable HTTP client, cart clarification, dish selection after menu, and category search relevance tests) and `eval/run_eval.py` (40 intents) and show `eval/results/latest_report.md`. All verification was performed in `rule_fallback` mode because Gemini API requests encountered HTTP 429 rate limits; the Gemini integration is implemented but not live-verified.
